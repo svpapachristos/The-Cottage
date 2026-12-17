@@ -10,6 +10,9 @@
   "d1_databases": [{ "binding": "DB", "database_name": "the-cottage-db" }],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "ai": { "binding": "AI" },
+  // The nightly copy: every ten minutes from 8:00 to 10:50 UTC (3 to 6 in the morning in New York, an hour later in summer).
+  // The first run usually finishes it, and the rest see that it's done and stop.
+  "triggers": { "crons": ["*/10 8-10 * * *"] },
   "vars": { "AI_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct" },
   "observability": { "enabled": true }
 }

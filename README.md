@@ -41,9 +41,10 @@ A badge shows which brain is answering, wherever Munin speaks:
  │  /authorize  OAuth consent page, behind my passphrase                   │
  └──────┬──────────────────────┬───────────────────────┬───────────────────┘
         ▼                      ▼                       ▼
-   D1 (SQLite)            KV (sign-in)           Workers AI
+   D1 (SQLite)            KV                     Workers AI
    docs + rev counter     sessions, OAuth        Hearth brain
-   events (the log)
+   events (the log)       nightly copies
+   versions (append-only)
 ```
 
 - **Front end:** vanilla JavaScript, no framework and no dependencies. All art is drawn in code (pixel art, Bayer dithering) on canvas, and all sound is synthesized. `src/shell.html` holds the markup and styles; `src/js/01-data.js` to `09-table.js` hold the logic, in load order.
@@ -51,6 +52,9 @@ A badge shows which brain is answering, wherever Munin speaks:
 - **Back end:** a TypeScript Cloudflare Worker.
   - `db.ts`, `schema.sql`: one `docs` table stores every document as JSON. The fields I query (`kind`, `area`, `project`, `done`, `wood`, `updated`) are generated columns with indexes, so it's flexible like a document store but queryable like SQL. A single `rev` counter rises with every write, so each device asks "what changed since N?" and syncs incrementally. Deletes are kept as tombstones so other devices hear about them.
   - **The event log** (`events` table, `/api/events`): one append-only row for every capture, sort, pick, finish, hex, burn, focus session and night closed, from the app and from Claude's connector. It records what happened, when, and which room, project and kind it touched, but never a note's text, so it's safe to chart in public. Sort events also record Munin's pick, so his accuracy can be measured. Each device gives every event its own id, so a resend after a dropped connection is never counted twice.
+  - **Nothing is forgotten** (`versions` table, `/api/versions`): `writeDocs` in `db.ts` is the only way into the database, so it's also where versions are kept. Each save adds one row with the whole note, page or project as it was, in the same transaction as the save. Rows are only ever added, with one exception: burning something burns its versions too. Marks that aren't changes (seen, read, understood) don't make a version. `cottage_versions` lets Claude read them.
+  - **Nightly copies** (`copies.ts`, `/api/copies`): a cron job writes the whole database to KV every night and keeps it for 30 nights. A copy is made in parts and remembers how far it got, so a run that's cut short is finished by the next one, ten minutes later. A finished copy downloads as one file that the app's own Restore understands.
+  - **The gauge** (`/api/keeping`, and the end of `cottage_overview`): how full the database is, how many versions it holds, and when it was last copied. It speaks up past half full, or if no copy has been made for two days.
   - `auth.ts`: passphrase sign-in with rate limiting and a session cookie.
   - `mcp.ts`: an MCP server, so Claude can read and write the Cottage from any chat. `cottage_recent` tells Claude what I wrote and did in a time window, with times in my time zone, read from the notes and the event log.
   - `ai.ts`: Munin's Hearth brain; every answer reports which model gave it.

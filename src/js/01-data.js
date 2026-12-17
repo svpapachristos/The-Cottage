@@ -134,12 +134,13 @@ function put(col, id, data, keepTime) {
   S[col][id] = { ...body, id }; render();
   if (col !== "meta" && !EV.quiet) changeEvents(col, prev, S[col][id]);
   if (SERVER) return serverWrite(col, id, body);
-  const all = LS.get(col); all[id] = body; LS.set(col, all); return Promise.resolve();
+  const all = LS.get(col); all[id] = body; LS.set(col, all); keepLocalVersion(col, id, body); return Promise.resolve();
 }
 function del(col, id) {
   delete S[col][id]; render();
   if (SERVER) return serverWrite(col, id, null);
-  const all = LS.get(col); delete all[id]; LS.set(col, all); return Promise.resolve();
+  const all = LS.get(col); delete all[id]; LS.set(col, all);
+  const vs = LS.get("versions"); delete vs[col + ":" + id]; LS.set("versions", vs); return Promise.resolve();   // what burns, burns with its versions
 }
 function putMeta(key, data) {
   S.meta[key] = data; render();
@@ -162,7 +163,34 @@ function unhex(col, id) { const o = S[col][id]; if (!o) return; const d = { ...o
 const woodpile = () => [...Object.values(S.items).filter(i => i.wood).map(i => ({ col: "items", o: i })), ...Object.values(S.projects).filter(p => p.wood).map(p => ({ col: "projects", o: p }))].sort((a, b) => b.o.wood - a.o.wood);
 async function burnOne(col, id) { logEvent("burn", S[col][id], null, col); await del(col, id); S.flash.fire = Date.now(); sfx("burn"); }
 async function burnAll() { const w = woodpile(); for (const { col, o } of w) { logEvent("burn", o, null, col); await del(col, o.id); } S.flash.fire = Date.now(); sfx("burn"); return w.length; }
-// Pages keep their old versions, so a changed plan never loses how we got here.
+// ---- older versions: every note, page and project keeps all of them
+// The server keeps them (the versions table); a local copy keeps its own, by the same rules. Each one says when, who,
+// its title and how it began, and whether its words are the same as the version before it.
+const NOT_A_CHANGE = ["history", "seen", "readAt", "understood", "updated"];
+function keepLocalVersion(col, id, body) {
+  const data = { ...body }; for (const k of NOT_A_CHANGE) delete data[k];
+  const all = LS.get("versions"), list = all[col + ":" + id] || (all[col + ":" + id] = []), last = list[list.length - 1];
+  if (last && JSON.stringify(last.data) === JSON.stringify(data)) return;
+  list.push({ n: last ? last.n + 1 : 1, at: body.updated || Date.now(), who: "Sophia", data }); LS.set("versions", all);
+}
+async function versionsOf(col, id) {
+  if (SERVER) return (await apiCall("GET", `/api/versions/${col}/${encodeURIComponent(id)}`)).versions;
+  return (LS.get("versions")[col + ":" + id] || []).map((v, i, l) => ({ ...v.data, n: v.n, at: v.at, who: v.who, start: (v.data.body || "").slice(0, 100), same: i > 0 && l[i - 1].data.body === v.data.body })).reverse();
+}
+async function oneVersion(col, id, n) {
+  if (SERVER) return apiCall("GET", `/api/versions/${col}/${encodeURIComponent(id)}/${n}`);
+  return (LS.get("versions")[col + ":" + id] || []).find(v => v.n === n);
+}
+// What a version changed, in a few words, next to the one before it.
+function whatChanged(v, before) {
+  if (!before) return "Written";
+  if (!v.same || (v.title || v.name) !== (before.title || before.name)) return "New words";
+  if (v.wood && !before.wood) return "Hexed into firewood"; if (!v.wood && before.wood) return "Pulled off the woodpile";
+  if ((v.project || "") !== (before.project || "") || (v.area || "") !== (before.area || "")) { const p = S.projects[v.project]; return "Moved to " + (p ? p.name : (ROOMS[v.area] || { name: "another room" }).name); }
+  if (!!v.done !== !!before.done) return v.done ? "Finished" : "Opened again";
+  return "A small change";
+}
+// A page also carries its last 15 versions with it, so they can be read without a connection.
 function savePage(it, title, body) {
   const hist = Array.isArray(it.history) ? it.history.slice() : [];
   if (it.body !== undefined && (it.body !== body || it.title !== title) && (it.body || it.title)) hist.unshift({ title: it.title || "", body: it.body || "", at: it.updated || it.created || Date.now(), by: it.by || "" });
@@ -238,6 +266,8 @@ async function restore(file, status) {
   const jobs = [...Object.entries(data.projects || {}).map(([k, v]) => ["projects", k, v]), ...Object.entries(data.items || {}).map(([k, v]) => ["items", k, v])];
   let n = 0;
   if (SERVER) {   // send in batches of 100: much faster than one by one
+    const vs = Array.isArray(data.versions) ? data.versions : [];   // a nightly copy brings its older versions too: they go first, so they stay in order
+    for (let i = 0; i < vs.length; i += 100) { await apiCall("POST", "/api/versions", { versions: vs.slice(i, i + 100) }); status(`Restoring older versions, ${Math.min(vs.length, i + 100)} of ${vs.length}...`); }
     const ok = jobs.filter(([col, id, v]) => v && typeof v === "object" && /^[\w.~:@+-]{1,180}$/.test(id));
     for (const [col, id, v] of ok) S[col][id] = { ...v, id };
     for (let i = 0; i < ok.length; i += 100) { await apiCall("POST", "/api/batch", { ops: ok.slice(i, i + 100).map(([col, id, data]) => ({ col, id, data })) }); n = Math.min(ok.length, i + 100); status(`Restoring ${n} of ${ok.length}...`); }
@@ -394,7 +424,8 @@ function showSignIn(msg) {
     try { const r = await fetch("/api/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: $("signinPass").value }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { $("signinMsg").textContent = d.message || "That didn't work."; return; }
-      S.signin = false; document.body.classList.remove("signedout"); SERVER = false; sfx("caw"); await serverStart(); route();
+      S.signin = false; document.body.classList.remove("signedout"); SERVER = false; sfx("caw"); if (document.activeElement) document.activeElement.blur();   // or the screen waits, thinking she's still typing
+       await serverStart(); route();
     } catch (err) { $("signinMsg").textContent = "Couldn't reach the cottage. Check your connection."; }
   };
 }

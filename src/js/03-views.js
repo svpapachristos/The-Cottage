@@ -316,10 +316,10 @@ function vDoc(id) {
   const d = S.items[id], p = projOf(d), area = roomOf(d), R = ROOMS[area];
   const parts = [[R.name, hashFor.room(area)]]; if (p) parts.push([p.name, hashFor.p(p.id)]); for (const up of parentsOf(d)) parts.push([up.title, hashFor.doc(up.id)]); parts.push([d.title]);
   const kids = childPages(d).sort(byChapter);
-  const v = S.docVersion && S.docVersion.id === id ? S.docVersion.n : -1, shown = v >= 0 && d.history && d.history[v] ? d.history[v] : null;
+  const shown = S.docVersion && S.docVersion.id === id ? S.docVersion.v : null;
   $("view").innerHTML = `<div class="${S.built === "doc:" + id ? "" : "fade"}">${crumbs(parts)}
     <div class="grim"><div class="gh"><h2>${esc(shown ? shown.title : d.title)}</h2>${isNew(d) ? `<span class="tag new">new from Munin</span>` : ""}</div>
-      ${shown ? `<div class="banner">You're reading an older version from ${fmtDate(shown.at)}. <button class="ghost" data-docver="-1">Back to the current page</button> <button data-restorever="${v}">Bring this version back</button></div>` : ""}
+      ${shown ? `<div class="banner">You're reading an older version from ${fmtDate(shown.at)}. <button class="ghost" data-docver="0">Back to the current page</button> <button data-restorever="1">Bring this version back</button></div>` : ""}
       <div class="doc">${mdDoc(shown ? shown.body : d.body)}</div>
       ${kids.length || !shown ? `<div class="inside"><h3 class="sec">${img("doc")} ${kids.length ? "Inside this page" : "Pages inside"}</h3>${kids.length ? `<div class="pages">${kids.map(pageCard).join("")}</div>` : `<div class="sub">A page can hold pages: chapters of a project, then the pieces of each chapter.</div>`}<div class="btns" style="margin-top:8px"><button data-newdoc="parent:${esc(id)}">+ New page inside this one</button></div></div>` : ""}
       <div class="ibm" style="margin-top:18px">${d.created ? "Written " + fmtDate(d.created) + (d.by === "Claude" ? " by Claude in a chat" : "") : ""}${d.updated ? " · updated " + fmtDate(d.updated) : ""}${d.link ? ` · <a href="${esc(safeUrl(d.link))}" target="_blank" rel="noopener" style="color:var(--lilac)">source</a>` : ""}</div>
@@ -506,10 +506,10 @@ function rPage(id) {
   const d = S.items[id], p = projOf(d), area = roomOf(d), R = ROOMS[area];
   const parts = [[R.name, hashFor.room(area)]]; if (p) parts.push([p.name, hashFor.p(p.id)]); for (const up of parentsOf(d)) parts.push([up.title, hashFor.doc(up.id)]); parts.push([d.title]);
   const kids = childPages(d).sort(byChapter), notes = notesOn(d);
-  const v = S.docVersion && S.docVersion.id === id ? S.docVersion.n : -1, shown = v >= 0 && d.history && d.history[v] ? d.history[v] : null;
+  const shown = S.docVersion && S.docVersion.id === id ? S.docVersion.v : null;
   readerPaint("doc:" + id, `${crumbs(parts)}
     <div class="titlerow"><h2 class="px rtitle0">${esc(shown ? shown.title : d.title)}</h2>${moreBtn("doc", id)}</div>
-    ${shown ? `<div class="banner">You're reading an older version from ${fmtDate(shown.at)}. <button class="ghost" data-docver="-1">Back to the current page</button> <button data-restorever="${v}">Bring this version back</button></div>` : ""}
+    ${shown ? `<div class="banner">You're reading an older version from ${fmtDate(shown.at)}. <button class="ghost" data-docver="0">Back to the current page</button> <button data-restorever="1">Bring this version back</button></div>` : ""}
     <div class="doc">${mdDoc(shown ? shown.body : d.body)}</div>
     ${kids.length ? `<div class="list0 kids">${kids.map(k => rowGo(hashFor.doc(k.id), k.title)).join("")}</div>` : ""}
     ${notes.length ? `<div class="notes0">${notes.map(n => `<div class="note0" data-it="${esc(n.id)}">${md(n.title + (n.body ? "\n" + n.body : ""))}<button class="nsm" data-edit="${esc(n.id)}">${n.by === "Claude" ? "Claude" : "You"} · ${fmtDate(n.created)}</button></div>`).join("")}</div>` : ""}
@@ -542,7 +542,7 @@ function openMore(what, id) {
   if (what === "doc") { const d = S.items[id]; if (!d) return;
     openSheet("more", `<h3>${esc(snip(d.title, 60))}</h3><div class="menu0">
       <button data-moreact data-editdoc="${esc(id)}">Edit this page</button>
-      ${(d.history || []).length ? `<button data-moreact data-dochist="${esc(id)}">Older versions</button>` : ""}
+      <button data-moreact data-dochist="${esc(id)}">Older versions</button>
       <button data-moreact data-newdoc="parent:${esc(id)}">New page inside this one</button>
       <button data-moreact data-edit="${esc(id)}">Move it</button>
       <button data-moreact class="ember" data-hex="items:${esc(id)}">Hex it into firewood</button></div>`); }

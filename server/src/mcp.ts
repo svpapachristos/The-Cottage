@@ -2,7 +2,8 @@
 // Claude reaches it at /mcp after Sophia approves the connection with her passphrase.
 // Every tool reads or writes the same database the app uses.
 import type { Env } from "./index";
-import { loadAll, writeDoc, getDoc, validId, logEvent, eventsFrom, type Doc } from "./db";
+import { loadAll, writeDoc, getDoc, validId, logEvent, eventsFrom, versionsOf, oneVersion, type Doc } from "./db";
+import { gauge, NIGHTS } from "./copies";
 import { ROOMS, TRAILS, road, threadOf, nextStep, projects, items, isRune, roomOf, resolve, live, trailOf, type World } from "./cottage";
 
 const PROTOCOLS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -21,8 +22,9 @@ const TOOLS = [
   { name: "cottage_search", description: "Search everything in the cottage (projects, to-dos, notes, decisions, ideas, pages) for words. Returns references like i:<id> or p:<id> to pass to cottage_read.", inputSchema: { type: "object", properties: { query: { type: "string" }, limit: { type: "number" } }, required: ["query"] }, annotations: { readOnlyHint: true } },
   { name: "cottage_read", description: "Read one thing in full by reference: \"p:<project id>\" (the project picked up: its next step, thread, ties, open items and pages), \"i:<item id>\" (a note, to-do or whole page, with its raw JSON), or \"meta:road\".", inputSchema: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] }, annotations: { readOnlyHint: true } },
   { name: "cottage_recent", description: "What Sophia wrote and did recently, with times in her time zone: the runes she wrote (full text), notes she wrote on pages (full text), pages she read or marked understood, what was created or changed, and the event log (captures, sorts into bins, picks, finishes, hexes, focus sessions). Call it when she says things like \"check the runes I just wrote\" or talks about what she did today, and at the start of a working chat. Window: the last N hours (default 24), or since: \"last_chronicle\" (since the end of the last working chat) or an ISO date.", inputSchema: { type: "object", properties: { hours: { type: "number", description: "How far back to look, in hours (default 24, max 336)" }, since: { type: "string", description: "\"last_chronicle\", or an ISO date/time such as 2026-11-22T09:00" } } }, annotations: { readOnlyHint: true } },
+  { name: "cottage_versions", description: "The older versions of one note, page or project: when each was saved, by whom, and how it began. Pass n (from that list) to read one in full. Nothing is ever dropped, unless Sophia burned it.", inputSchema: { type: "object", properties: { ref: { type: "string", description: "i:<item id> or p:<project id>" }, n: { type: "number", description: "one version's number, to read it in full" } }, required: ["ref"] }, annotations: { readOnlyHint: true } },
   { name: "cottage_write_rune", description: "Drop a quick thought into the Book of Shadows for Munin to sort later. Use for unsorted ideas from the chat. Optionally say where it probably belongs.", inputSchema: { type: "object", properties: { text: { type: "string", description: "First line becomes the title" }, kind: { type: "string", enum: KINDS }, area: { type: "string", enum: Object.keys(ROOMS).filter(k => k !== "book") }, project: { type: "string" } }, required: ["text"] } },
-  { name: "cottage_save_item", description: "Create or update a note, to-do, question, decision, idea, link, log entry or page (kind \"doc\": plans, roadmaps, briefs; Markdown body). Give id to update (only the fields you pass change; a page's old version is kept in its history). Only save what Sophia asked for or clearly agreed to.", inputSchema: { type: "object", properties: { id: { type: "string" }, kind: { type: "string", enum: KINDS }, title: { type: "string" }, body: { type: "string" }, area: { type: "string", enum: Object.keys(ROOMS) }, project: { type: "string", description: "project id, or empty" }, done: { type: "boolean" }, answer: { type: "string" }, pick: { type: "string", enum: ["", "today", "week"] }, pinned: { type: "boolean" }, link: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD, for log items" }, parent: { type: "string", description: "for a page: the id of the page it sits inside (a chapter), or empty for a top-level page of its project. For a note, idea, question or to-do: the id of the page it is written on (shows in that page's margin)" }, order: { type: "number", description: "pages only: position among the pages inside the same parent (1, 2, 3...); without it, pages read in the order they were written" }, links: { type: "array", items: { type: "string" }, description: "ties: p:<project id> or i:<item id>" } } } },
+  { name: "cottage_save_item", description: "Create or update a note, to-do, question, decision, idea, link, log entry or page (kind \"doc\": plans, roadmaps, briefs; Markdown body). Give id to update (only the fields you pass change; every older version is kept: see cottage_versions). Save decisions, ideas, bugs, test results and lessons as they happen, and say whose each one is: write that Sophia said or agreed to something only when she did, and mark your own ideas \"Claude's idea, not decided\".", inputSchema: { type: "object", properties: { id: { type: "string" }, kind: { type: "string", enum: KINDS }, title: { type: "string" }, body: { type: "string" }, area: { type: "string", enum: Object.keys(ROOMS) }, project: { type: "string", description: "project id, or empty" }, done: { type: "boolean" }, answer: { type: "string" }, pick: { type: "string", enum: ["", "today", "week"] }, pinned: { type: "boolean" }, link: { type: "string" }, date: { type: "string", description: "YYYY-MM-DD, for log items" }, parent: { type: "string", description: "for a page: the id of the page it sits inside (a chapter), or empty for a top-level page of its project. For a note, idea, question or to-do: the id of the page it is written on (shows in that page's margin)" }, order: { type: "number", description: "pages only: position among the pages inside the same parent (1, 2, 3...); without it, pages read in the order they were written" }, links: { type: "array", items: { type: "string" }, description: "ties: p:<project id> or i:<item id>" } } } },
   { name: "cottage_save_project", description: "Create or update a project (an object on a room's shelf). Use thread to set its path toward a waystone: an ordered list of \"i:<item id>\" (to-dos anywhere), \"w:<trail>:<waystone id>\" (milestones from meta:road) or {\"t\": \"a step not planned yet\", \"d\": false}.", inputSchema: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, area: { type: "string", enum: Object.keys(ROOMS).filter(k => k !== "book") }, status: { type: "string" }, next: { type: "string" }, notes: { type: "string" }, version: { type: "string" }, link: { type: "string" }, linkLabel: { type: "string" }, trail: { type: "string", enum: ["", "job", "games", "school"] }, obj: { type: "string" }, thread: { type: "array" }, links: { type: "array", items: { type: "string" } } }, required: ["id"] } },
   { name: "cottage_hex", description: "Hex something into firewood instead of deleting it: it lands on the woodpile by the hearth, and only Sophia burns it, by dragging the log into the fire or in her closing ritual. Pass \"i:<id>\" or \"p:<id>\".", inputSchema: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] } },
   { name: "cottage_reach_waystone", description: "Mark a waystone (milestone) on one of her trails as reached, or not reached.", inputSchema: { type: "object", properties: { trail: { type: "string", enum: ["job", "games", "school"] }, id: { type: "string" }, reached: { type: "boolean" } }, required: ["trail", "id"] } },
@@ -121,7 +123,7 @@ function readRef(W: World, ref: string): string {
   if (ref.startsWith("i:")) {
     const it = W.items[ref.slice(2)]; if (!it) return "No such item.";
     const body = it.kind === "doc" ? it.body || "" : "";
-    const meta = { ...it }; if (it.kind === "doc") { delete meta.body; meta.history = (it.history || []).map((h: Doc) => ({ title: h.title, at: h.at, by: h.by })); }
+    const meta = { ...it }; delete meta.history; if (it.kind === "doc") delete meta.body;
     const trail = it.kind === "doc" ? parentsOf(W, it).map(d => " › " + d.title).join("") : "";
     const inside = it.kind === "doc" ? pagesTree(W, it.project, it.id, 0) : "";
     const notes = it.kind === "doc" ? notesOn(W, it) : [];
@@ -133,9 +135,26 @@ function readRef(W: World, ref: string): string {
   return "Unknown reference. Use p:<id>, i:<id> or meta:road.";
 }
 
+// The gauge at the end of the overview. Every working chat reads it, so a full database or a missed copy gets noticed.
+async function room(env: Env): Promise<string> {
+  try {
+    const g = await gauge(env), pct = g.size / g.room * 100, mb = (n: number) => (n / 1e6).toFixed(1) + " MB";
+    const late = g.lastCopy ? now() - g.lastCopy.at > 2 * 86400e3 : false;
+    return `\n\n## Room\n- The database: ${mb(g.size)} of ${mb(g.room)} (${pct < 1 ? "under 1" : Math.round(pct)}% full), with ${g.versions} versions kept.${pct >= 50 ? " **Tell Sophia: it's more than half full, so it's time to plan for more room.**" : ""}`
+      + `\n- The last nightly copy: ${g.lastCopy ? `${when(g.lastCopy.at)}, ${mb(g.lastCopy.bytes)}. Kept for up to ${NIGHTS} nights.` : "none yet."}${late ? " **Tell Sophia: it hasn't run for more than two days.**" : ""}`;
+  } catch (e) { return ""; }
+}
+
 async function callTool(env: Env, name: string, a: any): Promise<string> {
   const db = env.DB;
-  if (name === "cottage_overview") return overview(await loadAll(db));
+  if (name === "cottage_overview") return overview(await loadAll(db)) + (await room(env));
+  if (name === "cottage_versions") {
+    const ref = String(a.ref || ""), col = ref.startsWith("p:") ? "projects" as const : ref.startsWith("i:") ? "items" as const : null; if (!col) throw new Error("use i:<id> or p:<id>");
+    if (a.n) { const v = await oneVersion(db, col, ref.slice(2), Number(a.n)); if (!v) throw new Error("no such version");
+      return `# ${v.data.title || v.data.name || "Untitled"}\nVersion ${v.n} of ${ref}, saved ${when(v.at)} by ${v.who}. This is how it was then, not how it is now.\n\n${v.data.body ?? JSON.stringify(v.data, null, 1)}`; }
+    const list = await versionsOf(db, col, ref.slice(2)); if (!list.length) return "No versions: either it doesn't exist, or Sophia burned it.";
+    return `# The versions of ${ref} (newest first; the first is how it is now)\n` + list.map(v => `- n ${v.n} · ${when(v.at)} · by ${v.who}${v.same ? " · same words, something else changed" : ""} · ${snip(v.title || v.name, 80)}${v.start ? " — " + snip(v.start, 80) : ""}`).join("\n");
+  }
   if (name === "cottage_search") return search(await loadAll(db), String(a.query || ""), Math.min(50, Number(a.limit) || 20));
   if (name === "cottage_read") return readRef(await loadAll(db), String(a.ref || ""));
   if (name === "cottage_recent") return recent(env, await loadAll(db), a || {});
@@ -144,7 +163,7 @@ async function callTool(env: Env, name: string, a: any): Promise<string> {
     const [first, ...rest] = text.split("\n"), id = newId("r");
     const d: Doc = { kind: a.kind && KINDS.includes(a.kind) ? a.kind : "note", title: first.slice(0, 200), body: rest.join("\n").trim(), area: "book", project: "", link: (text.match(/https?:\/\/\S+/) || [""])[0], done: false, pinned: false, created: now(), updated: now(), by: "Claude", seen: false };
     if (a.area) d.suggest = { kind: d.kind, area: a.area, project: a.project || "", title: d.title };
-    await writeDoc(db, "items", id, d); await logEvent(db, { type: "capture", who: "Claude", ref: "i:" + id, kind: d.kind, area: "book", extra: { source: "chat" } });
+    await writeDoc(db, "items", id, d, "Claude"); await logEvent(db, { type: "capture", who: "Claude", ref: "i:" + id, kind: d.kind, area: "book", extra: { source: "chat" } });
     return `Inscribed in the Book of Shadows [i:${id}].`;
   }
   if (name === "cottage_save_item") {
@@ -165,7 +184,7 @@ async function callTool(env: Env, name: string, a: any): Promise<string> {
     if (old && d.kind === "doc" && (a.body !== undefined || a.title !== undefined) && (old.body !== d.body || old.title !== d.title))
       d.history = [{ title: old.title || "", body: old.body || "", at: old.updated || old.created || now(), by: old.by || "" }, ...(old.history || [])].slice(0, 15);
     d.updated = now(); d.seen = false; if (!old) d.by = "Claude";
-    await writeDoc(db, "items", id, d);
+    await writeDoc(db, "items", id, d, "Claude");
     const type = !old ? "create" : a.done === true && !old.done ? (d.kind === "question" ? "settle" : "finish") : a.done === false && old.done ? "reopen" : "edit";
     await logEvent(db, { type, who: "Claude", ref: "i:" + id, kind: d.kind, area: d.area, project: d.project || "", extra: a.pick !== undefined && a.pick !== (old && old.pick) ? { pick: a.pick } : undefined });
     return `${old ? "Updated" : "Saved"} ${d.kind} "${d.title}" [i:${id}].`;
@@ -176,17 +195,17 @@ async function callTool(env: Env, name: string, a: any): Promise<string> {
     if (!old && !a.name) throw new Error("a new project needs a name");
     const d: Doc = { ...(old || { area: "games", status: "", next: "", notes: "", version: "", link: "", order: 50, created: now() }) };
     for (const k of ["name", "area", "status", "next", "notes", "version", "link", "linkLabel", "trail", "obj", "thread", "links"]) if (a[k] !== undefined) d[k] = a[k];
-    d.updated = now(); await writeDoc(db, "projects", id, d); await logEvent(db, { type: old ? "edit" : "create", who: "Claude", ref: "p:" + id, area: d.area, project: id });
+    d.updated = now(); await writeDoc(db, "projects", id, d, "Claude"); await logEvent(db, { type: old ? "edit" : "create", who: "Claude", ref: "p:" + id, area: d.area, project: id });
     return `${old ? "Updated" : "Created"} project "${d.name}" [p:${id}].`;
   }
   if (name === "cottage_hex" || name === "cottage_toss") {
     const ref = String(a.ref || ""), col = ref.startsWith("p:") ? "projects" : ref.startsWith("i:") ? "items" : null; if (!col) throw new Error("use i:<id> or p:<id>");
     const id = ref.slice(2), old = await getDoc(db, col, id); if (!old) throw new Error("not found");
-    await writeDoc(db, col, id, { ...old, wood: now(), updated: now() }); await logEvent(db, { type: "hex", who: "Claude", ref: ref, kind: old.kind, area: old.area, project: col === "projects" ? id : old.project || "" }); return `Hexed "${old.title || old.name}" into firewood. It's on the woodpile by the hearth until Sophia burns it (she can pull it back off the pile any time before then).`;
+    await writeDoc(db, col, id, { ...old, wood: now(), updated: now() }, "Claude"); await logEvent(db, { type: "hex", who: "Claude", ref: ref, kind: old.kind, area: old.area, project: col === "projects" ? id : old.project || "" }); return `Hexed "${old.title || old.name}" into firewood. It's on the woodpile by the hearth until Sophia burns it (she can pull it back off the pile any time before then).`;
   }
   if (name === "cottage_reach_waystone") {
     const r = (await getDoc(db, "meta", "road")) || {}; const st = r[a.trail] || []; const w = st.find((x: Doc) => x.id === a.id); if (!w) throw new Error("no such waystone");
-    w.done = a.reached !== false; if (w.done) w.doneAt = now(); r.updated = now(); await writeDoc(db, "meta", "road", r); await logEvent(db, { type: "waystone", who: "Claude", ref: `w:${a.trail}:${a.id}`, extra: { reached: w.done } }); return `${w.done ? "Reached" : "Not reached"}: ${w.title}.`;
+    w.done = a.reached !== false; if (w.done) w.doneAt = now(); r.updated = now(); await writeDoc(db, "meta", "road", r, "Claude"); await logEvent(db, { type: "waystone", who: "Claude", ref: `w:${a.trail}:${a.id}`, extra: { reached: w.done } }); return `${w.done ? "Reached" : "Not reached"}: ${w.title}.`;
   }
   throw new Error("unknown tool " + name);
 }

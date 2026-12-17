@@ -45,3 +45,26 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_by_at   ON events (at);
 CREATE INDEX IF NOT EXISTS events_by_type ON events (type, at);
+
+-- Every version of everything: one row each time a note, page or project changes, with the whole thing as it was then.
+-- Rows are only ever added. The one exception is burning: when Sophia burns something, its versions burn with it.
+-- Marks that aren't changes (seen, read, understood) don't make a version. `docs` always holds the newest one.
+CREATE TABLE IF NOT EXISTS versions (
+  n        INTEGER PRIMARY KEY AUTOINCREMENT,      -- the order they were saved in
+  col      TEXT    NOT NULL,                       -- items, projects, or meta (only the road)
+  id       TEXT    NOT NULL,
+  at       INTEGER NOT NULL,                       -- when it was saved (ms since 1970)
+  who      TEXT    NOT NULL DEFAULT 'Sophia',      -- Sophia (the app), or Claude (through the connector)
+  data     TEXT    NOT NULL                        -- the thing itself, as JSON
+);
+CREATE INDEX IF NOT EXISTS versions_by_doc ON versions (col, id, n);
+
+-- The nightly copies: how far tonight's got, and when each one finished. The copies themselves live outside this
+-- database (see server/src/copies.ts), so they survive if something happens to it.
+CREATE TABLE IF NOT EXISTS copies (
+  night    TEXT    PRIMARY KEY,                    -- 2026-12-17, in Sophia's time zone
+  started  INTEGER NOT NULL,
+  done     INTEGER NOT NULL DEFAULT 0,             -- when it finished, or 0
+  bytes    INTEGER NOT NULL DEFAULT 0,
+  state    TEXT    NOT NULL DEFAULT '{}'           -- where to carry on from, if it was cut short
+);

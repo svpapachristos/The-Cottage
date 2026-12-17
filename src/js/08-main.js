@@ -42,9 +42,9 @@ document.addEventListener("click", e => {
   if (t.closest("[data-seenall]")) { if (sheetMode === "satchel") closeSheet(); const f = items().filter(i => isNew(i) && !isRune(i)); f.forEach((i, n) => setTimeout(() => saveItem(S.items[i.id] || i, { seen: true }), n * 40)); toast("All caught up"); return; }
   const nd = t.closest("[data-newdoc]"); if (nd) { openDocEdit(null, nd.dataset.newdoc); return; }
   const edd = t.closest("[data-editdoc]"); if (edd) { openDocEdit(edd.dataset.editdoc); return; }
-  const dh = t.closest("[data-dochist]"); if (dh) { openDocHistory(dh.dataset.dochist); return; }
-  const dv = t.closest("[data-docver]"); if (dv) { const r = parseRoute(S.route); S.docVersion = { id: r.id, n: +dv.dataset.docver }; closeSheet(); S.built = null; render(); window.scrollTo({ top: 0 }); return; }
-  const rv = t.closest("[data-restorever]"); if (rv) { const r = parseRoute(S.route), d = S.items[r.id], v = d && d.history && d.history[+rv.dataset.restorever]; if (v) { savePage(d, v.title, v.body); S.docVersion = null; toast("That version is back (the newer one is kept too)"); } return; }
+  const dh = t.closest("[data-dochist]"); if (dh) { const it = S.items[dh.dataset.dochist]; if (sheetMode === "edit" && it && ($("eTitle").value.trim() !== it.title || ($("eBody") && $("eBody").value.trim() !== (it.body || "").trim()))) { toast("Save or cancel your changes first"); return; } openDocHistory(dh.dataset.dochist); return; }
+  const dv = t.closest("[data-docver]"); if (dv) { if (dv.closest("#sheet")) openVersion(+dv.dataset.docver); else { S.docVersion = null; S.built = null; render(); window.scrollTo({ top: 0 }); } return; }
+  const rv = t.closest("[data-restorever]"); if (rv) { const r = parseRoute(S.route), d = S.items[r.id], v = S.docVersion && S.docVersion.id === r.id && S.docVersion.v; if (d && v) { savePage(d, v.title, v.body); S.docVersion = null; toast("That version is back (the newer one is kept too)"); } return; }
   const qf = t.closest("[data-quill]"); if (qf) { openQuill(qf.dataset.quill); return; }
   const qs = t.closest("[data-quillsave]"); if (qs) { saveQuill(qs.dataset.quillsave); return; }
   const mo = t.closest("[data-more]"); if (mo) { const [w, id] = mo.dataset.more.split(/:(.+)/); openMore(w, id); return; }

@@ -68,7 +68,7 @@ function openEdit(id) {
     ${it.kind === "log" ? `<label>Date<input type="text" id="eDate" value="${esc(it.date || "")}" placeholder="${dayKey()}"></label>` : ""}
     <div class="checks">${it.kind === "todo" || it.kind === "question" ? `<label><input type="checkbox" id="eDone" ${it.done ? "checked" : ""}> Done</label>` : ""}<label><input type="checkbox" id="ePin" ${it.pinned ? "checked" : ""}> Pinned</label></div>
     <div class="sub">${it.created ? "Added " + fmtDate(it.created) + (it.by === "Claude" ? ", written by Claude in a chat" : it.by ? " by " + esc(it.by) : "") : ""}</div>
-    <div class="btns"><button class="main" id="eSave">Save</button><button id="eCancel">Cancel</button><span class="spacer"></span><button class="ember" id="eHex">Hex into firewood</button></div>`);
+    <div class="btns"><button class="main" id="eSave">Save</button><button id="eCancel">Cancel</button><button class="ghost" data-dochist="${esc(id)}">Older versions</button><span class="spacer"></span><button class="ember" id="eHex">Hex into firewood</button></div>`);
   const fill = v => { const a = $("eRoom").value; $("eProj").innerHTML = a === "book" ? `<option value="">No project</option>` : projSelect(a, v); $("eProj").disabled = a === "book"; };
   fill(it.project); $("eRoom").onchange = () => fill("");
   $("eSave").onclick = () => {
@@ -121,13 +121,31 @@ function openDocEdit(id, ctx) {
   $("dCancel").onclick = closeSheet;
   setTimeout(() => $(d ? "dBody" : "dTitle").focus(), 50);
 }
-function openDocHistory(id) {
-  const d = S.items[id]; if (!d) return; const h = d.history || [];
-  openSheet("hist", `<h3>${img("doc")} Older versions</h3><div class="sub">Every time this page changes, the old version is kept here.</div>
-    <div class="res sel" data-docver="-1"><img src="${icon("doc")}" alt=""><div><div class="t">${esc(d.title)}</div><div class="w">Current version · ${fmtDate(d.updated)}${d.by ? " · " + (d.by === "Claude" ? "by Claude" : esc(d.by)) : ""}</div></div></div>
-    ${h.map((v, n) => `<div class="res" data-docver="${n}"><img src="${icon("doc")}" alt=""><div><div class="t">${esc(v.title)}</div><div class="w">${fmtDate(v.at)} ${new Date(v.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}${v.by ? " · " + (v.by === "Claude" ? "by Claude" : esc(v.by)) : ""} · ${esc(snip(v.body, 60))}</div></div></div>`).join("")}
-    <div class="btns"><button id="hClose">Close</button></div>`);
+const whenExactly = ms => ms ? fmtDate(ms) + (new Date(ms).getFullYear() !== new Date().getFullYear() ? " " + new Date(ms).getFullYear() : "") + ", " + new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Before times were kept";
+async function openDocHistory(id) {
+  const d = S.items[id]; if (!d) return; const page = d.kind === "doc", ic = icon(d.kind);
+  const frame = rows => { openSheet("hist", `<h3>${img(d.kind)} Older versions</h3><div class="sub">Every change to this ${page ? "page" : "note"} is kept, unless you burn it. Then they all burn together.</div>${rows}<div class="btns"><button id="hClose">Close</button></div>`); $("hClose").onclick = closeSheet; };
+  frame(`<div class="empty">Looking through the shelf...</div>`);
+  let list, note = "";
+  try { list = await versionsOf("items", id); }
+  catch (e) { if (e.code === "signed_out") return; note = `<div class="sub">You're offline, so these are only the last few. The rest are safe on your server.</div>`;
+    list = [{ n: 0, at: d.updated, title: d.title, start: d.body }, ...(d.history || []).map(h => ({ n: 0, at: h.at, who: h.by, title: h.title, start: h.body, local: h }))]; }
+  if (!document.querySelector("#sheet #hClose")) return;   // closed while it was looking
+  S.vers = { id, list };
+  frame(note + list.map((v, i) => `<button class="res${i ? "" : " sel"}" data-docver="${i}"><img src="${ic}" alt=""><div><div class="t">${esc(snip(v.title || "(untitled)", 90))}</div>
+    <div class="w">${i ? whenExactly(v.at) : "How it is now · " + whenExactly(v.at)}${v.who ? " · " + (v.who === "Claude" ? "Claude" : "You") : ""} · ${esc(whatChanged(v, list[i + 1]))}</div></div></button>`).join(""));
+}
+// Open one older version: a page shows it in place of itself; a note shows it here, next to a way to bring it back.
+async function openVersion(i) {
+  const { id, list } = S.vers || {}, d = S.items[id]; if (!d) return;
+  const pageHere = d.kind === "doc" && parseRoute(S.route).id === id;
+  if (!i) { closeSheet(); if (pageHere) { S.docVersion = null; S.built = null; render(); } return; }
+  let v = list[i].local; if (!v) { const x = await oneVersion("items", id, list[i].n); v = { title: x.data.title || "", body: x.data.body || "", answer: x.data.answer, at: x.at }; }
+  if (pageHere) { S.docVersion = { id, v }; closeSheet(); S.built = null; render(); window.scrollTo({ top: 0 }); return; }
+  openSheet("hist", `<h3>${img(d.kind)} How it was</h3><div class="sub">${whenExactly(v.at)}</div><div class="card"><div class="lbl">${esc(v.title)}</div>${v.body ? `<div class="doc">${md(v.body)}</div>` : ""}</div>
+    <div class="btns"><button class="main" id="hBack">Bring this version back</button><button data-dochist="${esc(id)}">All versions</button><button id="hClose">Close</button></div>`);
   $("hClose").onclick = closeSheet;
+  $("hBack").onclick = () => { if (d.kind === "doc") savePage(S.items[id], v.title, v.body); else saveItem(S.items[id], { title: v.title, body: v.body, ...(v.answer !== undefined ? { answer: v.answer } : {}) }); closeSheet(); toast("It's back. The one you had is kept too"); };
 }
 
 // ---- plan today and this week
@@ -227,11 +245,19 @@ function openMenu() {
       <div class="btns" style="margin-top:8px"><input type="file" id="bkFile" accept=".json,application/json"><span class="sub" id="bkStatus"></span></div></div>
     <div class="card"><div class="lbl">Open it like an app</div><div class="sub">${SERVER ? "On your phone, open this page in your browser and use \"Add to Home Screen\" (Safari: Share, then Add to Home Screen). On your computer, use the install icon in the address bar, or the browser menu's \"Install The Cottage\". It opens in its own window, and everything stays in sync." : "Open your Cottage server's address to install it as an app on your phone or computer. This local copy is only for testing."}</div></div>
     <div class="card"><div class="lbl">How it's kept</div><div class="sub">${S.mode === "server" ? "Kept on your own Cottage server (Cloudflare), behind your passphrase. The same on every device, and Claude can read and add to it through your Cottage connector." : "Saved on this device only (a local copy for testing)."} ${items().length} things in ${projects().length} projects, ${items().filter(i => i.kind === "doc").length} pages, ${woodpile().length} on the woodpile.</div></div>
+    ${SERVER ? `<div class="card"><div class="lbl">What it remembers</div><div class="sub" id="keepText">Looking...</div><div class="btns" id="keepCopies" style="margin-top:8px" hidden><select id="keepNight" aria-label="Which night"></select><button id="keepGet">Download that night</button></div></div>` : ""}
     <div class="btns">${SERVER ? `<button class="ghost" id="mOut">Lock the door (sign out)</button>` : ""}<span class="spacer"></span><button id="mClose">Close</button></div>`);
   $("mClose").onclick = closeSheet; if ($("mOut")) $("mOut").onclick = signOut;
   $("sndBtn").onclick = () => { const on = !PREF.get("sound", false); PREF.set("sound", on); if (on) { audioOn(); sfx("rune"); } $("sndBtn").textContent = on ? "Sound is on" : "Sound is off"; $("sndBtn").classList.toggle("main", on); };
   $("afBtn").onclick = () => { const on = !PREF.get("autofile", false); PREF.set("autofile", on); $("afBtn").textContent = on ? "On" : "Off"; $("afBtn").classList.toggle("main", on); };
   $("bkSave").onclick = backup;
+  if (SERVER) apiCall("GET", "/api/keeping").then(g => {
+    if (!$("keepText")) return; const mb = n => (n / 1e6).toFixed(1) + " MB", pct = g.size / g.room * 100;
+    $("keepText").textContent = `${g.versions.toLocaleString()} versions of everything you've written, using ${mb(g.size)} of ${mb(g.room)} (${pct < 1 ? "under 1" : Math.round(pct)}% full). ` + (g.copies.length ? `A full copy is made every night and kept for 30. The last one was ${whenExactly(g.lastCopy ? g.lastCopy.at : g.copies[0].at)}.` : "The first nightly copy hasn't been made yet.");
+    if (!g.copies.length) return;
+    $("keepNight").innerHTML = g.copies.map(c => `<option value="${esc(c.night)}">${fmtDate(Date.parse(c.night + "T12:00"))} (${mb(c.bytes)})</option>`).join(""); $("keepCopies").hidden = false;
+    $("keepGet").onclick = () => { location.href = "/api/copies/" + $("keepNight").value; };
+  }).catch(() => { if ($("keepText")) $("keepText").textContent = "Couldn't look just now. Try again when you're online."; });
   $("bkFile").onchange = e => { const f = e.target.files[0]; if (f) restore(f, t => { if ($("bkStatus")) $("bkStatus").textContent = t; }); };
 }
 

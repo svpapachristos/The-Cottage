@@ -6,7 +6,8 @@
 //   everything else the app itself (the files in public/)
 import { OAuthProvider, AuthorizationError, CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import { mcpHandler } from "./mcp";
-import { changesSince, writeDoc, writeDocs, validId, COLS, type Col, logEvents, eventsSince } from "./db";
+import { changesSince, writeDoc, writeDocs, validId, COLS, type Col, logEvents, eventsSince, versionsOf, oneVersion, addVersions } from "./db";
+import { nightlyCopy, listCopies, openCopy, gauge } from "./copies";
 import { passphraseMatches, tooManyTries, noteFailure, startSession, endSession, signedIn } from "./auth";
 import { aiJson, aiChat, firstModel } from "./ai";
 import { consentPage, messagePage } from "./pages";
@@ -51,6 +52,22 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const body: any = await req.json().catch(() => ({}));
     const ops = (Array.isArray(body.ops) ? body.ops : []).filter((o: any) => COLS.includes(o.col) && validId(String(o.id))).slice(0, 200);
     return json({ rev: ops.length ? await writeDocs(env.DB, ops.map((o: any) => ({ col: o.col, id: String(o.id), data: o.data && typeof o.data === "object" ? o.data : null }))) : 0, written: ops.length });
+  }
+  m = path.match(/^\/api\/versions\/(items|projects|meta)\/([^/]+)(?:\/(\d+))?$/);   // the older versions of one thing, or one of them in full
+  if (m && req.method === "GET") {
+    const col = m[1] as Col, id = decodeURIComponent(m[2]); if (!validId(id)) return json({ error: "bad_id" }, 400);
+    if (!m[3]) return json({ versions: await versionsOf(env.DB, col, id) });
+    const v = await oneVersion(env.DB, col, id, Number(m[3])); return v ? json(v) : json({ error: "not_found" }, 404);
+  }
+  if (path === "/api/versions" && req.method === "POST") {   // versions from a backup file
+    const body: any = await req.json().catch(() => ({}));
+    return json({ added: await addVersions(env.DB, Array.isArray(body.versions) ? body.versions : []) });
+  }
+  if (path === "/api/keeping" && req.method === "GET") return json({ ...(await gauge(env)), copies: await listCopies(env) });
+  m = path.match(/^\/api\/copies\/(\d{4}-\d\d-\d\d)$/);
+  if (m && req.method === "GET") {
+    const file = await openCopy(env, m[1]); if (!file) return json({ error: "not_found" }, 404);
+    return new Response(file, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Content-Disposition": `attachment; filename="the-cottage-${m[1]}.json"` } });
   }
   if (path === "/api/events" && req.method === "POST") {   // the app's event log: what happened, never note text
     const body: any = await req.json().catch(() => ({}));
@@ -136,4 +153,5 @@ function providerFor(origin: string) {
 }
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContext) { return providerFor(new URL(req.url).origin).fetch(req, env, ctx); },
+  async scheduled(event: ScheduledController, env: Env) { await nightlyCopy(env, event.scheduledTime); },   // the times are in wrangler.jsonc
 };
